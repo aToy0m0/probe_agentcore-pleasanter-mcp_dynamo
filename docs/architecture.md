@@ -1,6 +1,12 @@
-# モック構成の認証・キー保管設計
+# 認証・キー保管設計
 
-このページはモック構成の記録です。現在の実装は [README](../README.md) を参照してください。
+API キーの登録と MCP の接続には、同じ Cognito プールの別々のアプリクライアントを使います。登録 Lambda はログインした利用者のキーを KMS で暗号化し、Cognito の `iss` と `sub` から決まる DynamoDB の項目へ保存します。MCP のインターセプターは Cognito で利用者を確認し、本人情報と操作を KMS で署名します。
+
+`tools/list` はインターセプターからアダプターを直接呼び出し、`tools/call` は Gateway に登録した中継ツールを経由します。アダプターは署名を確認して本人のキーを復号し、既存 Pleasanter EC2 のプライベート IP にある `/mcp` に接続します。VPC 内のアダプターから DynamoDB、KMS、Secrets Manager への通信には VPC エンドポイントを使います。
+
+[デプロイ・接続手順](deployment.md) · [現行のリソース一覧](stack-resources.md)
+
+## 旧モック構成
 
 ![AWS 構成図](images/architecture.png)
 

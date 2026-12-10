@@ -1,4 +1,20 @@
-# モック構成のスタックリソース
+# スタックリソース
+
+## 現行の Pleasanter 接続
+
+| 機能 | 数と内訳 |
+| --- | --- |
+| API Gateway | HTTP API 1つ。4ルート、JWT Authorizer、Integration、Stage を含む。 |
+| Cognito | ユーザープール1つ。クライアント2つ、ログインドメイン、スコープ定義、ローカルユーザー3人を含む。Entra ID の有効化時に OIDC プロバイダーを1つ加える。 |
+| AgentCore Gateway | Gateway 1つ、Lambda Target 1つ。 |
+| Lambda | 関数4本。キー登録、インターセプター、アダプター、デプロイ時検証。 |
+| DynamoDB | 利用者の API キーを暗号化して保管するテーブル1つ。 |
+| KMS | 1サービス・2鍵。本人情報の署名用 RSA 鍵と API キー暗号化用の対称鍵。 |
+| VPC 接続 | DynamoDB の Gateway Endpoint 1つ、KMS と Secrets Manager の Interface Endpoint 2つ、セキュリティグループ2つと受信ルール2つ。 |
+
+IAM ロール5本、180日保持のロググループ4本、デプロイ検証用のカスタムリソース1件を含め、生成する CloudFormation 定義は43件です。Entra ID 有効時は44件です。既存の VPC、Pleasanter EC2、Secrets Manager のシークレットと CDK bootstrap は別途用意します。CDK が出力に追加するメタデータはこの件数に含めません。
+
+## 旧モック構成
 
 構成は機能単位で次のように数える。
 

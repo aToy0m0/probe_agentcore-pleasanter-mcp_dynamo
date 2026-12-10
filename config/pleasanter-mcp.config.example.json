@@ -17,6 +17,7 @@
     "domainPrefix": "pleasanter-mcp-111122223333",
     "callbackUrls": [
       "https://claude.ai/api/mcp/auth_callback",
+      "http://localhost:38580/callback",
       "http://127.0.0.1:38580/callback"
     ]
   },

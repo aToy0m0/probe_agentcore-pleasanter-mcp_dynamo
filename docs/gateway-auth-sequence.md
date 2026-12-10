@@ -1,4 +1,8 @@
-# モック構成の Claude と Gateway の認証シーケンス
+# Claude と Gateway の認証フロー
+
+現行版では [デプロイ・接続手順](deployment.md#3-api-キーを登録して-claude-から接続する) に沿って、`RegistrationUrl` で利用者のキーを登録し、Claude に `GatewayUrl` と `ClientId` を設定します。OAuth のコールバック URL は `cognito.callbackUrls` で設定し、クライアントが送る URI と一致させます。認証後、アダプターは利用者のキーで既存 Pleasanter の `/mcp` に接続します。
+
+## 旧モック構成のシーケンス
 
 MCP クライアントは Claude のリモートコネクターを想定する。ブラウザでのログインから Gateway にアクセストークンを送るまでと、Gateway 以降の処理を2ページに分けた。
 
@@ -22,7 +26,7 @@ MCP クライアントは Claude のリモートコネクターを想定する�
 
 ユーザー名やパスワードは、利用者がブラウザ上の Cognito ログイン画面に入力する。認証に成功すると Cognito が認可コードを発行し、ブラウザを Claude のコールバックへ戻す。Claude は認可コードと保持した `code_verifier` をトークンエンドポイントに送り、アクセストークンを受け取る。現行の MCP 用アプリクライアントは `GenerateSecret=False`。
 
-現行スタックの既定 callback はローカル用なので、Claude 接続では `PROBE_CALLBACK_URL` を Claude 用に設定してデプロイする。この資料の Claude OAuth 部分は想定フローで、実環境では未検証。Client ID の設定、ディスカバリー、scope と必要に応じた resource パラメータなど、実際の Claude 接続条件は接続試験で確認する。
+この図の設定方法と検証範囲はモック構成当時のものです。現行の接続条件は上記の手順を参照してください。
 
 1枚目の手順11で、Claude は取得した Cognito のアクセストークンをコネクター側に保持する。2枚目の手順12では、そのトークンを取り出して Gateway への Bearer 認証に使う。Claude 内部の具体的な保存媒体や暗号化方式はこの資料では特定していない。
 

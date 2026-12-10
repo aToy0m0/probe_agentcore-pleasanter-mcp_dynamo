@@ -46,29 +46,9 @@ copy config\pleasanter-mcp.config.example.json config\pleasanter-mcp.config.json
 
 別の設定ファイルを使う場合は、CDK のコマンドに `-c config=<パス>` を付けます。必須項目の不足や形式の誤りは、テンプレートの生成時に止まります。
 
-### 2. デプロイする
+### 2. デプロイして接続する
 
-```text
-npm ci
-python -m pip install -r requirements-dev.txt
-python -m unittest -v
-npx cdk diff --profile DEPLOY_PROFILE
-npx cdk deploy --profile DEPLOY_PROFILE
-```
-
-デプロイ時に専用 Cognito ユーザー `deployment-test` を使って実機検証します。検証 Lambda は API キーを暗号化して専用ユーザーに一時登録し、ツール一覧の中継、除外ツールの非公開と呼び出し拒否、ツールヒントの反映、実際のツール呼び出し、認証拒否を確認した後で無効化します。
-
-- `Verification` 出力と検証 Lambda の CloudWatch ログで合否を確認します。
-- Entra ID 連携を有効にした場合は、`EntraRedirectUri` 出力の URI を Entra のアプリ登録に Web のリダイレクト URI として追加します。
-- `RegistrationUrl` の登録画面でログインし、自分の Pleasanter API キーを登録します。
-- 作業が終わったら、必要なログを先に保存し、`npx cdk destroy --profile DEPLOY_PROFILE` で検証環境を削除します。
-
-### 3. Claude から接続する
-
-`GatewayUrl` 出力が MCP エンドポイントです。OAuth のクライアント ID は `ClientId` 出力の値で、クライアントシークレットはありません。
-
-- claude.ai：カスタムコネクタに `GatewayUrl` を登録し、詳細設定の OAuth Client ID に `ClientId` を入力します。
-- Claude Code：`claude mcp add --transport http --client-id <ClientId> --callback-port 38580 pleasanter <GatewayUrl>` で登録し、`/mcp` からログインします。
+[デプロイ・接続手順](docs/deployment.md) に沿って、接続先の前提を確認し、CDK の差分確認、デプロイ、API キーの登録、Claude での動作確認を行います。
 
 ## ツールの中継
 
@@ -82,4 +62,6 @@ AgentCore Gateway は登録した名前のツールしか呼び出させない�
 
 2026年11月10日に `us-east-1` でデプロイしたモック構成では、Cognito の2ユーザーで MCP のツール一覧と呼び出しを確認しました。利用者分離、予約引数の置き換え、誤キー・無効キーの拒否、古い版での更新拒否、再登録が合格しました。登録画面の HTTP 200 と未認証の状態取得に対する HTTP 401 も確認しました。
 
-[構成図と設計](docs/architecture.md) · [認証シーケンス図](docs/gateway-auth-sequence.md) · [リソース一覧](docs/stack-resources.md) · [検証結果](docs/verification.md)
+## 関連資料
+
+[デプロイ・接続手順](docs/deployment.md) · [認証・キー保管設計](docs/architecture.md) · [Claude の認証フロー](docs/gateway-auth-sequence.md) · [リソース一覧](docs/stack-resources.md) · [検証結果](docs/verification.md)
