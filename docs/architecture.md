@@ -1,4 +1,6 @@
-# Cognito と MCP Gateway の認証・キー保管設計
+# モック構成の認証・キー保管設計
+
+このページはモック構成の記録です。現在の実装は [README](../README.md) を参照してください。
 
 ![AWS 構成図](images/architecture.png)
 

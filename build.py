@@ -1,8 +1,11 @@
 """Generate one CloudFormation template with inline Lambda code."""
 
 import hashlib
+import ipaddress
 import json
 import os
+import re
+import sys
 from pathlib import Path
 
 
@@ -23,6 +26,69 @@ def allow(action, resource, **extra):
 
 
 resources = {}
+
+HINT_KEYS = {"description", "annotations"}
+
+
+def fail(message):
+    raise SystemExit("設定ファイルの誤り: " + message)
+
+
+def require(section, key, pattern=None):
+    value = section.get(key)
+    if isinstance(value, list):
+        if not value or not all(isinstance(item, str) and (pattern is None or re.fullmatch(pattern, item))
+                                for item in value):
+            fail(f"{key} は条件を満たす文字列の配列にしてください")
+        return value
+    if not isinstance(value, str) or not value or (pattern and not re.fullmatch(pattern, value)):
+        fail(f"{key} が未設定か、形式が正しくありません")
+    return value
+
+
+def load_config(path):
+    """設定ファイルを読み、デプロイ前に必要な値と形式を確かめる。"""
+    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    network, pleasanter, cognito = config.get("network", {}), config.get("pleasanter", {}), config.get("cognito", {})
+    require(network, "vpcId", r"vpc-[0-9a-f]+")
+    require(network, "adapterSubnetIds", r"subnet-[0-9a-f]+")
+    require(network, "adapterRouteTableIds", r"rtb-[0-9a-f]+")
+    require(network, "dynamoDbPrefixListId", r"pl-[0-9a-f]+")
+    if not ipaddress.IPv4Address(require(pleasanter, "privateIp", r"[0-9.]+")).is_private:
+        fail("pleasanter.privateIp はプライベートIPv4アドレスにしてください")
+    require(pleasanter, "securityGroupId", r"sg-[0-9a-f]+")
+    require(pleasanter, "originSecretArn", r"arn:aws[a-z-]*:secretsmanager:.+")
+    require(pleasanter, "testCredentialsSecretArn", r"arn:aws[a-z-]*:secretsmanager:.+")
+    require(cognito, "domainPrefix", r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    require(cognito, "callbackUrls", r"https://.+|http://(?:127\.0\.0\.1|localhost):[0-9]+/.*")
+    idp = config.get("identityProvider", {"enabled": False})
+    if idp.get("enabled") is True:
+        for key in ("providerName", "tenantId", "clientId", "clientSecretName", "authorizeScopes"):
+            require(idp, key)
+    elif idp.get("enabled") is not False:
+        fail("identityProvider.enabled は true か false にしてください")
+    mcp = config.get("mcp", {})
+    disabled, hints = mcp.get("disabledTools", []), mcp.get("toolHints", {})
+    if not isinstance(disabled, list) or not all(isinstance(name, str) and name for name in disabled):
+        fail("mcp.disabledTools はツール名の配列にしてください")
+    if not isinstance(hints, dict) or not all(
+        isinstance(hint, dict) and set(hint) <= HINT_KEYS
+        and isinstance(hint.get("description", ""), str) and isinstance(hint.get("annotations", {}), dict)
+        for hint in hints.values()
+    ):
+        fail("mcp.toolHints はツール名ごとに description と annotations だけを書いてください")
+    if set(disabled) & set(hints):
+        fail("mcp.disabledTools と mcp.toolHints に同じツールがあります")
+    return config
+
+
+config = load_config(sys.argv[1] if __name__ == "__main__" else os.environ["PLEASANTER_MCP_CONFIG"])
+network, pleasanter = config["network"], config["pleasanter"]
+idp = config.get("identityProvider", {"enabled": False})
+entra = idp if idp["enabled"] else None
+login_providers = ["COGNITO", idp["providerName"]] if entra else ["COGNITO"]
+mcp_settings = {"DISABLED_TOOLS": json.dumps(config.get("mcp", {}).get("disabledTools", [])),
+                "TOOL_HINTS": json.dumps(config.get("mcp", {}).get("toolHints", {}))}
 
 
 def resource(name, kind, **props):
@@ -48,14 +114,27 @@ resource("Client", "Cognito::UserPoolClient", UserPoolId=ref("Pool"), GenerateSe
          ExplicitAuthFlows=["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
          AllowedOAuthFlowsUserPoolClient=True, AllowedOAuthFlows=["code"],
          AllowedOAuthScopes=["openid", "aws.cognito.signin.user.admin"],
-         SupportedIdentityProviders=["COGNITO"],
-         CallbackURLs=[os.environ.get("PROBE_CALLBACK_URL", "http://127.0.0.1:38580/callback")],
+         SupportedIdentityProviders=login_providers,
+         CallbackURLs=config["cognito"]["callbackUrls"],
          PreventUserExistenceErrors="ENABLED", EnableTokenRevocation=True,
          AccessTokenValidity=15, TokenValidityUnits={"AccessToken": "minutes"})
+if entra:
+    # シークレット本文はテンプレートに入れず、Secrets Managerの動的参照で解決する。
+    resource("EntraIdentityProvider", "Cognito::UserPoolIdentityProvider", UserPoolId=ref("Pool"),
+             ProviderName=entra["providerName"], ProviderType="OIDC",
+             ProviderDetails={
+                 "client_id": entra["clientId"],
+                 "client_secret": "{{resolve:secretsmanager:" + entra["clientSecretName"] + ":SecretString}}",
+                 "authorize_scopes": entra["authorizeScopes"],
+                 "oidc_issuer": f"https://login.microsoftonline.com/{entra['tenantId']}/v2.0",
+                 "attributes_request_method": "GET",
+             },
+             AttributeMapping={"email": "email", "username": "sub"})
+    resources["Client"]["DependsOn"] = "EntraIdentityProvider"
 resource("LoginDomain", "Cognito::UserPoolDomain", UserPoolId=ref("Pool"),
-         Domain=sub("mcp-dynamo-probe-${AWS::AccountId}"))
+         Domain=config["cognito"]["domainPrefix"])
 
-for logical, username in (("Owner", "owner"), ("Codex", "codex")):
+for logical, username in (("Owner", "owner"), ("Codex", "codex"), ("Test", "deployment-test")):
     resource(logical + "User", "Cognito::UserPoolUser", UserPoolId=ref("Pool"),
              Username=username, MessageAction="SUPPRESS")
 
@@ -111,36 +190,68 @@ resource("RegistrationScope", "Cognito::UserPoolResourceServer", UserPoolId=ref(
 resource("RegistrationClient", "Cognito::UserPoolClient", UserPoolId=ref("Pool"),
          GenerateSecret=False, AllowedOAuthFlowsUserPoolClient=True, AllowedOAuthFlows=["code"],
          AllowedOAuthScopes=["openid", *scopes.values()], CallbackURLs=[registration_callback],
-         LogoutURLs=[registration_callback], SupportedIdentityProviders=["COGNITO"],
+         LogoutURLs=[registration_callback], SupportedIdentityProviders=login_providers,
          ExplicitAuthFlows=["ALLOW_REFRESH_TOKEN_AUTH"], PreventUserExistenceErrors="ENABLED",
          EnableTokenRevocation=True, AccessTokenValidity=15, TokenValidityUnits={"AccessToken": "minutes"})
-resources["RegistrationClient"]["DependsOn"] = "RegistrationScope"
+resources["RegistrationClient"]["DependsOn"] = ["RegistrationScope", *(["EntraIdentityProvider"] if entra else [])]
 resource("RegistrationAuth", "ApiGatewayV2::Authorizer", ApiId=ref("RegistrationApi"), Name="Cognito",
          AuthorizerType="JWT", IdentitySource=["$request.header.Authorization"],
          JwtConfiguration={"Audience": [ref("RegistrationClient")], "Issuer": issuer})
 
+resource("EndpointSecurityGroup", "EC2::SecurityGroup", VpcId=network["vpcId"],
+         GroupDescription="Private AWS API endpoints for the MCP adapter")
+resource("AdapterSecurityGroup", "EC2::SecurityGroup", VpcId=network["vpcId"],
+         GroupDescription="MCP adapter to Pleasanter and required AWS APIs",
+         SecurityGroupEgress=[
+             {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80,
+              "DestinationSecurityGroupId": pleasanter["securityGroupId"]},
+             {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+              "DestinationSecurityGroupId": ref("EndpointSecurityGroup")},
+             {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+              "DestinationPrefixListId": network["dynamoDbPrefixListId"]},
+         ])
+for name, group, port in (
+    ("PleasanterIngress", pleasanter["securityGroupId"], 80),
+    ("EndpointIngress", ref("EndpointSecurityGroup"), 443),
+):
+    resource(name, "EC2::SecurityGroupIngress", GroupId=group, IpProtocol="tcp",
+             FromPort=port, ToPort=port, SourceSecurityGroupId=ref("AdapterSecurityGroup"))
+resource("DynamoDbEndpoint", "EC2::VPCEndpoint", VpcId=network["vpcId"],
+         VpcEndpointType="Gateway", ServiceName=sub("com.amazonaws.${AWS::Region}.dynamodb"),
+         RouteTableIds=network["adapterRouteTableIds"])
+for name, service in (("KmsEndpoint", "kms"), ("SecretsEndpoint", "secretsmanager")):
+    resource(name, "EC2::VPCEndpoint", VpcId=network["vpcId"], VpcEndpointType="Interface",
+             ServiceName=sub(f"com.amazonaws.${{AWS::Region}}.{service}"), PrivateDnsEnabled=True,
+             SubnetIds=network["adapterSubnetIds"], SecurityGroupIds=[ref("EndpointSecurityGroup")])
+
+
 for name, handler, environment, permissions in [
     ("Interceptor", "intercept", {"ISSUER": issuer, "CLIENT_ID": ref("Client"),
-                                  "ADAPTER_ARN": attr("Adapter"), "SIGNING_KEY": attr("SigningKey")}, [
+                                  "ADAPTER_ARN": attr("Adapter"), "SIGNING_KEY": attr("SigningKey"),
+                                  "ENTRA_PROVIDER": entra["providerName"] if entra else "", **mcp_settings}, [
         allow("kms:Sign", attr("SigningKey")), allow("lambda:InvokeFunction", attr("Adapter"))]),
     ("Adapter", "adapt", {**store_env, "ISSUER": issuer, "SIGNING_KEY": attr("SigningKey"),
-                          "MOCK_URL": attr("MockUrl", "FunctionUrl")}, [
+                          "PLEASANTER_PRIVATE_IP": pleasanter["privateIp"],
+                          "ORIGIN_SECRET_ARN": pleasanter["originSecretArn"],
+                          "ENTRA_PROVIDER": entra["providerName"] if entra else "", **mcp_settings}, [
         allow("kms:Verify", attr("SigningKey")), table_access("dynamodb:GetItem", "user#*"),
-        key_access("kms:Decrypt"),
-        allow("lambda:InvokeFunctionUrl", attr("Mock"), Condition={"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}),
-        allow("lambda:InvokeFunction", attr("Mock"), Condition={"Bool": {"lambda:InvokedViaFunctionUrl": "true"}}),
+        key_access("kms:Decrypt"), allow("secretsmanager:GetSecretValue", pleasanter["originSecretArn"]),
+        # Lambda manages ENIs for this VPC attachment. These actions need wildcard resources.
+        allow(["ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSubnets",
+               "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"], "*"),
     ]),
-    ("Mock", "mock", {"KEY_TABLE": ref("KeyTable")}, [table_access("dynamodb:GetItem", "mock#*")]),
     ("Registration", "handler", {**store_env, "ISSUER": issuer, "CLIENT_ID": ref("RegistrationClient"),
                                  "AUDIENCE": ref("RegistrationClient"), "LOGIN_ORIGIN": login_origin,
-                                 "IDENTITY_PROVIDER": "COGNITO",
+                                 "IDENTITY_PROVIDER": entra["providerName"] if entra else "COGNITO",
                                  "SCOPES": {"Fn::Join": [" ", ["openid", *scopes.values()]]}}, [
         table_access(["dynamodb:GetItem", "dynamodb:PutItem"], "user#*"), key_access("kms:Encrypt"),
     ]),
-    ("Verifier", "handler", {**store_env, "ISSUER": issuer}, [
+    ("Verifier", "handler", {**store_env, "ISSUER": issuer,
+                              "TEST_CREDENTIALS_SECRET_ARN": pleasanter["testCredentialsSecretArn"],
+                              **mcp_settings}, [
         allow(["cognito-idp:AdminGetUser", "cognito-idp:AdminSetUserPassword"], attr("Pool")),
         table_access(["dynamodb:GetItem", "dynamodb:PutItem"], "user#*"),
-        table_access("dynamodb:PutItem", "mock#*"), key_access("kms:Encrypt"),
+        allow("secretsmanager:GetSecretValue", pleasanter["testCredentialsSecretArn"]), key_access("kms:Encrypt"),
     ]),
 ]:
     log = name + "Log"
@@ -154,6 +265,11 @@ for name, handler, environment, permissions in [
              Timeout=240 if name == "Verifier" else 25,
              Role=attr(name + "Role"), Code={"ZipFile": function_code}, Environment={"Variables": environment},
              LoggingConfig={"LogGroup": ref(log)})
+    if name == "Adapter":
+        resources[name]["Properties"]["VpcConfig"] = {
+            "SubnetIds": network["adapterSubnetIds"], "SecurityGroupIds": [ref("AdapterSecurityGroup")],
+        }
+
 
 resource("RegistrationIntegration", "ApiGatewayV2::Integration", ApiId=ref("RegistrationApi"),
          IntegrationType="AWS_PROXY", IntegrationUri=attr("Registration"), PayloadFormatVersion="2.0")
@@ -175,7 +291,6 @@ for logical, route, action in [
     resource(logical, "ApiGatewayV2::Route", ApiId=ref("RegistrationApi"), RouteKey=route,
              Target=sub("integrations/${RegistrationIntegration}"), **auth)
 
-resource("MockUrl", "Lambda::Url", AuthType="AWS_IAM", TargetFunctionArn=attr("Mock"))
 role("GatewayRole", "bedrock-agentcore.amazonaws.com",
      [allow("lambda:InvokeFunction", [attr("Interceptor"), attr("Adapter")])],
      {"StringEquals": {"aws:SourceAccount": ref("AWS::AccountId")},
@@ -190,30 +305,38 @@ resource("Gateway", "BedrockAgentCore::Gateway", Name=ref("AWS::StackName"),
          InterceptorConfigurations=[{"InterceptionPoints": ["REQUEST"],
                                      "InputConfiguration": {"PassRequestHeaders": True},
                                      "Interceptor": {"Lambda": {"Arn": attr("Interceptor")}}}])
-resource("Target", "BedrockAgentCore::GatewayTarget", Name="mock",
+resource("Target", "BedrockAgentCore::GatewayTarget", Name="pleasanter",
          GatewayIdentifier=attr("Gateway", "GatewayIdentifier"),
          CredentialProviderConfigurations=[{"CredentialProviderType": "GATEWAY_IAM_ROLE"}],
          TargetConfiguration={"Mcp": {"Lambda": {"LambdaArn": attr("Adapter"),
                                                 "ToolSchema": {"InlinePayload": [{
-             "Name": "whoami", "Description": "Return the mock account selected for the caller",
+             # インターセプターがプリザンターの各ツール呼び出しをこの中継用ツールへ置き換える。
+             "Name": "call", "Description": "Relay a Pleasanter MCP tool call (set by the interceptor)",
              "InputSchema": {"Type": "object", "Properties": {
+                 "pleasanterTool": {"Type": "string", "Description": "Pleasanter tool name"},
+                 "pleasanterArguments": {"Type": "object", "Description": "Pleasanter tool arguments"},
                  "_gatewayAuth": {"Type": "string", "Description": "Reserved by the Gateway"},
              }},
          }]}}}})
 
 outputs = {
     "GatewayUrl": attr("Gateway", "GatewayUrl"), "PoolId": ref("Pool"), "ClientId": ref("Client"),
-    "MockUrl": attr("MockUrl", "FunctionUrl"), "RegistrationUrl": registration_callback,
+    "RegistrationUrl": registration_callback,
     "KeyTableName": ref("KeyTable"),
 }
+if entra:
+    outputs["EntraRedirectUri"] = {"Fn::Join": ["", [login_origin, "/oauth2/idpresponse"]]}
 resource("Verify", "CloudFormation::CustomResource", ServiceToken=attr("Verifier"), ServiceTimeout=260,
+         PleasanterPrivateIp=pleasanter["privateIp"], McpSettings=mcp_settings,
+         OriginSecretArn=pleasanter["originSecretArn"], TestCredentialsSecretArn=pleasanter["testCredentialsSecretArn"],
          ProbeRevision=hashlib.sha256((code + verifier_code).encode()).hexdigest(),
-         **{key: outputs[key] for key in ("GatewayUrl", "PoolId", "ClientId", "MockUrl")})
-resources["Verify"]["DependsOn"] = ["Target", "Interceptor", "Adapter", "Mock", "OwnerUser", "CodexUser"]
+         **{key: outputs[key] for key in ("GatewayUrl", "PoolId", "ClientId")})
+resources["Verify"]["DependsOn"] = ["Target", "TestUser", "PleasanterIngress", "EndpointIngress",
+                                    "DynamoDbEndpoint", "KmsEndpoint", "SecretsEndpoint"]
 outputs["Verification"] = attr("Verify", "Result")
 
 if __name__ == "__main__":
     print(json.dumps({"AWSTemplateFormatVersion": "2010-09-09",
-                      "Description": "Isolated Cognito and Pleasanter mock MCP with DynamoDB and KMS",
+                      "Description": "Cognito and private Pleasanter MCP with DynamoDB and KMS",
                       "Resources": resources,
                       "Outputs": {key: {"Value": value} for key, value in outputs.items()}}, indent=2))

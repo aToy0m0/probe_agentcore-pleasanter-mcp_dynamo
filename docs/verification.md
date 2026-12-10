@@ -1,4 +1,4 @@
-# CloudWatch 検証報告
+# モック構成の CloudWatch 検証報告
 
 2026年11月10日、`us-east-1`。同じ構成の検証スタックをデプロイし、スタック内の検証 Lambda が Cognito SDK でログインして Gateway に MCP リクエストを送信した。
 

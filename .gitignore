@@ -7,3 +7,5 @@ node_modules/
 .env.*
 *.log
 *.map
+config/*.config.json
+!config/*.config.example.json

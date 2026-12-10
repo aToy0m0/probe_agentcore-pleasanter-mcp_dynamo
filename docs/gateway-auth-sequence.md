@@ -1,4 +1,4 @@
-# Claude と Gateway の認証シーケンス
+# モック構成の Claude と Gateway の認証シーケンス
 
 MCP クライアントは Claude のリモートコネクターを想定する。ブラウザでのログインから Gateway にアクセストークンを送るまでと、Gateway 以降の処理を2ページに分けた。
 

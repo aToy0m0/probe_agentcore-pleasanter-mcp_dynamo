@@ -1,0 +1,34 @@
+{
+  "stackName": "pleasanter-mcp-gateway",
+  "region": "us-east-1",
+  "network": {
+    "vpcId": "vpc-0123456789abcdef0",
+    "adapterSubnetIds": ["subnet-0123456789abcdef0"],
+    "adapterRouteTableIds": ["rtb-0123456789abcdef0"],
+    "dynamoDbPrefixListId": "pl-0123456789abcdef0"
+  },
+  "pleasanter": {
+    "privateIp": "10.0.0.10",
+    "securityGroupId": "sg-0123456789abcdef0",
+    "originSecretArn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:pleasanter-origin-verify",
+    "testCredentialsSecretArn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:pleasanter-test-credentials"
+  },
+  "cognito": {
+    "domainPrefix": "pleasanter-mcp-111122223333",
+    "callbackUrls": [
+      "https://claude.ai/api/mcp/auth_callback",
+      "http://127.0.0.1:38580/callback"
+    ]
+  },
+  "identityProvider": {
+    "enabled": false,
+    "providerName": "MicrosoftEntraID",
+    "tenantId": "00000000-0000-0000-0000-000000000000",
+    "clientId": "00000000-0000-0000-0000-000000000000",
+    "clientSecretName": "pleasanter-mcp/entra/client-secret",
+    "authorizeScopes": "openid email"
+  },
+  "mcp": {
+    "disabledTools": ["SendEmail"]
+  }
+}
